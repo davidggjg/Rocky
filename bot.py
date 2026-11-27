@@ -4497,12 +4497,19 @@ async def _sweep(ids: list[int], now: float) -> None:
     sem = asyncio.Semaphore(SWEEP_PARALLEL)
     started = time.monotonic()
 
+    async def tick(cid: int) -> None:
+        holds = await _tick_shabbat(cid, now)
+        await _tick_hours(cid, now, holds)
+
     async def one(cid: int) -> None:
         async with sem:
             try:
-                async with asyncio.timeout(SWEEP_TIMEOUT):
-                    holds = await _tick_shabbat(cid, now)
-                    await _tick_hours(cid, now, holds)
+                # ‎wait_for‎ ולא ‎asyncio.timeout‎: האחרון קיים רק
+                # מפייתון 3.11, והשרת מריץ ישן יותר. שם הוא נזרק
+                # כ-‎AttributeError‎ לכל קבוצה, נבלע ב-‎except‎
+                # שמתחתיו — ו**שום קבוצה לא הייתה ננעלת**, בלי
+                # שום שגיאה גלויה.
+                await asyncio.wait_for(tick(cid), SWEEP_TIMEOUT)
             except asyncio.TimeoutError:
                 log.warning("נעילה אוטומטית בקבוצה %s עברה %.0f שניות — "
                             "מדלג על הסבב הזה", cid, SWEEP_TIMEOUT)

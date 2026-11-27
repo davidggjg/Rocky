@@ -670,6 +670,42 @@ def test_panel():
 
 
 
+# ── תאימות לפייתון של השרת ────────────────────────────────────────────────
+def test_python_floor():
+    """שום מודול אינו משתמש ב-API שקיים רק בפייתון חדש.
+
+    הסביבה שבה נכתב הקוד חדשה מזו שעליה הוא רץ. ‎asyncio.timeout‎
+    (3.11+) נכנס לסבב הנעילה, ובשרת הוא נזרק כ-‎AttributeError‎ לכל
+    קבוצה — נבלע ב-‎except‎ שמתחתיו, ו**שום קבוצה לא ננעלה**, בלי
+    שום שגיאה גלויה. ההתקנה נעצרה רק מפני שהבדיקות רצות שם.
+
+    זו בדיקה טקסטואלית ולא הרצה, כי אי אפשר להריץ כאן מפרש ישן.
+    היא זולה, והיא תופסת בדיוק את הקטגוריה שנשכחת."""
+    section("תאימות לפייתון של השרת")
+    import re as _re
+    here = os.path.dirname(os.path.abspath(__file__))
+    # ‎(ביטוי, מאיזו גרסה, תחליף)‎
+    MODERN = (
+        (r"\basyncio\.timeout\(", "3.11", "asyncio.wait_for"),
+        (r"\basyncio\.TaskGroup\b", "3.11", "asyncio.gather"),
+        (r"^\s*except\*", "3.11", "except רגיל"),
+        (r"\bimport tomllib\b", "3.11", "json"),
+        (r"\bitertools\.batched\b", "3.12", "פריסה ידנית"),
+        (r"\bdatetime\.UTC\b", "3.11", "timezone.utc"),
+    )
+    bad = []
+    for f in sorted(x for x in os.listdir(here) if x.endswith(".py")):
+        if f.startswith("test_"):
+            continue
+        txt = open(os.path.join(here, f), encoding="utf-8").read()
+        for rx, ver, alt in MODERN:
+            for m in _re.finditer(rx, txt, _re.M):
+                ln = txt[:m.start()].count("\n") + 1
+                bad.append(f"{f}:{ln} {m.group(0).strip()} "
+                           f"(דורש {ver} — השתמשו ב-{alt})")
+    ok("אין API שדורש פייתון חדש מהשרת", not bad, " · ".join(bad[:4]))
+
+
 # ── manifest ולכידות ההתקנה ───────────────────────────────────────────────
 def test_manifest():
     section("manifest")
@@ -2550,6 +2586,7 @@ def main() -> int:
     test_voice()
     test_reports()
     test_customcmd()
+    test_python_floor()
     test_manifest()
     test_i18n()
     test_flow()
