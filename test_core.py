@@ -537,15 +537,27 @@ def test_panel():
        str([n for n in names if not _re.fullmatch(r"[a-z0-9_]{1,32}", n)]))
 
     # פקודה שמוצהרת ואינה רשומה במתאם היא כפתור מת בתפריט ✏️
-    declared = set(_re.findall(r'Command\("(\w+)"\)', bot_src))
+    # ‎Command("x")‎ וגם ‎Command("x", "y")‎ — מטפל אחד שעונה לכמה
+    # שמות. השמות הנוספים הם מה שמשתמשי בוטים אחרים מקלידים.
+    declared = set()
+    for grp in _re.findall(r'Command\(((?:"\w+"(?:,\s*)?)+)\)', bot_src):
+        declared |= set(_re.findall(r'"(\w+)"', grp))
     declared |= {"start"} if "CommandStart()" in bot_src else set()
     # הווריאציות נרשמות בלולאה מטבלה, ולכן אינן נראות כ-Command("x")
     tbl = bot_src.split("MOD_VARIANTS = (", 1)
     if len(tbl) > 1:
         declared |= set(_re.findall(r'\("(\w+)", "\w+", "[\w.]+"',
                                     tbl[1].split(")\n", 1)[0]))
+    ok("כל שם נרדף מצביע על פקודה אמיתית",
+       not (set(panel.ALIASES.values()) - set(names)),
+       str(set(panel.ALIASES.values()) - set(names)))
+    ok("וכל שם נרדף באמת רשום במטפל",
+       not (set(panel.ALIASES) - declared),
+       str(set(panel.ALIASES) - declared))
     ok("כל פקודה מוצהרת קיימת במתאם", not (set(names) - declared),
        str(set(names) - declared))
+    # שמות נרדפים עובדים אך אינם בתפריט — ראו ‎panel.ALIASES‎.
+    declared -= set(panel.ALIASES)
     ok("כל פקודה במתאם מופיעה בתפריט", not (declared - set(names)),
        str(declared - set(names)))
 

@@ -1288,7 +1288,10 @@ SILENT_OK = {"pinned", "announce"}
 #   notes / filters / ...  — רשימה ריקה מסבירה איך יוצרים את הפריט הראשון
 #   diag · security        — דוח שמונה מה חסר ובאיזו פקודה מסדרים
 #   help · start           — תפריט
-POINTERS = {"notes", "filters", "blocklist", "cmds", "scheduled",
+# ‎log‎ בלי ערוץ מחובר מסביר איך לחבר אחד — ‎/setlog‎. זו הפניה
+# נכונה, כמו רשימה ריקה שמסבירה איך יוצרים את הפריט הראשון.
+POINTERS = {"log",
+            "notes", "filters", "blocklist", "cmds", "scheduled",
             "allowlist", "approved", "diag", "security", "help", "start",
             "disabled", "automation", "locks", "reportlist", "purgeto",
             "settings", "aikeys", "import", "simulate"}
@@ -1366,8 +1369,11 @@ async def test_every_command():
     ok("אין פקודה בתפריט בלי מטפל",
        not [n for n in names if n not in hmap],
        str([n for n in names if n not in hmap]))
-    ok("אין מטפל שאינו בתפריט",
-       not (set(hmap) - set(names)), str(sorted(set(hmap) - set(names))))
+    # שמות נרדפים עובדים בכוונה בלי להופיע בתפריט — ראו
+    # ‎panel.ALIASES‎. להציג גם ‎/unwarn‎ וגם ‎/rmwarn‎ היה מכפיל את
+    # הרשימה בלי להוסיף יכולת.
+    orphan = set(hmap) - set(names) - set(panel.ALIASES)
+    ok("אין מטפל שאינו בתפריט", not orphan, str(sorted(orphan)))
 
     # פקודה שמצהירה על הרשאה שאינה קיימת ב-PERMISSIONS תיענה **תמיד**
     # ב"אין לך הרשאה", גם לבעלים. כלומר פקודה מתה שנראית קיימת.
@@ -4401,6 +4407,59 @@ async def test_owner_announce():
         B.db.set(0, "announce_draft", "")
 
 
+async def test_rose_parity():
+    """מה שהוספנו מרוז: שמות נרדפים, זמן חובה, וערוץ יומן."""
+    section("תאימות ל-Rose")
+    # כל שם נרדף מגיע למטפל של הפקודה האמיתית
+    obs = B.dp.observers.get("message")
+    byname = {}
+    for h in getattr(obs, "handlers", []):
+        for f in getattr(h, "filters", []):
+            cb = getattr(f, "callback", None)
+            for c in (getattr(cb, "commands", None) or []):
+                byname[str(c)] = getattr(h.callback, "__name__", "")
+    for alias, real in panel.ALIASES.items():
+        ok(f"/{alias} מגיע לאותו מטפל כמו /{real}",
+           alias in byname and byname[alias] == byname.get(real),
+           f"{byname.get(alias)} vs {byname.get(real)}")
+
+    # tban/tmute דורשים זמן, ואומרים זאת
+    B.perms.set_role(CHAT, ADM, "owner")
+    out = await _out(B.cmd_tban, msg("/tban", uid=ADM, mid=9840,
+                                     reply_to=msg("x", uid=USER, mid=9839)))
+    ok("tban בלי זמן מסבירה", "2h" in out, out[:60])
+
+    # ערוץ יומן: קוד, ואז הדבקה בערוץ מחברת
+    B.db.set(CHAT, B.LOG_KEY, "0")
+    out = await _out(B.cmd_setlog, msg("/setlog", uid=ADM, mid=9841))
+    ok("setlog נותנת קוד", "RK-" in out, out[:80])
+    code = [w for w in out.replace("<code>", " ").replace("</code>", " ")
+            .split() if w.startswith("RK-")][0]
+    post = Message(message_id=9842, date=dt.datetime.now(),
+                   chat=Chat(id=-1009999, type="channel"), text=code)
+    await B.on_channel_post(post)
+    ok("הדבקת הקוד בערוץ מחברת אותו",
+       B.db.get(CHAT, B.LOG_KEY, "0") == "-1009999",
+       B.db.get(CHAT, B.LOG_KEY, "0"))
+
+    # קוד שגוי לא מחבר כלום
+    B.db.set(CHAT, B.LOG_KEY, "0")
+    await B.on_channel_post(Message(
+        message_id=9843, date=dt.datetime.now(),
+        chat=Chat(id=-1008888, type="channel"), text="RK-FFFFFF"))
+    ok("קוד שאינו קיים לא מחבר", B.db.get(CHAT, B.LOG_KEY, "0") == "0")
+
+    # והיומן באמת מקבל פעולות
+    B.db.set(CHAT, B.LOG_KEY, "-1009999")
+    before = len(SENT)
+    await B._to_log(CHAT, "בדיקה", "high")
+    ok("פעולה חמורה נשלחת ליומן", len(SENT) > before)
+    before = len(SENT)
+    await B._to_log(CHAT, "זניח", "info")
+    ok("ומתחת לסף לא נשלחת", len(SENT) == before)
+    B.db.set(CHAT, B.LOG_KEY, "0")
+
+
 async def main() -> int:
     B.bot = FakeBot()
     B.sync_admins = fake_admins
@@ -4478,6 +4537,7 @@ async def main() -> int:
     await test_transient_error_keeps_group()
     await test_sweep_is_parallel_and_bounded()
     await test_owner_announce()
+    await test_rose_parity()
     await test_evidence_flow()
     await test_filter_file()
     await test_ephemeral()

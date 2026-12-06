@@ -597,6 +597,26 @@ def captcha_screen(challenge, lang: str = i18n.DEFAULT) -> Screen:
 # הפקודות: שם והרשאה. התיאור מגיע מ-i18n לפי מפתח ‎cmd.<שם>‎, כי אותה
 # רשימה מזינה גם את ‎/help‎ וגם את תפריט ✏️ של טלגרם — שם התיאור נרשם
 # בנפרד לכל שפה.
+# ── שמות נרדפים למי שמגיע מבוט אחר ────────────────────────────────────────
+#
+# מי שעבר מ-Rose מקליד את מה שהוא מכיר. פקודה שאינה קיימת נראית
+# כמו בוט חסר — גם כשהיכולת קיימת בדיוק, בשם אחר.
+#
+# הם **אינם** בתפריט: ‎/unwarn‎ וגם ‎/rmwarn‎ זה לזה היו מכפילים את
+# הרשימה בלי להוסיף יכולת. הם עובדים, פשוט לא מוצגים. המילון כאן
+# הוא גם התיעוד וגם מה שהבדיקות נשענות עליו.
+ALIASES: dict[str, str] = {
+    "rmwarn": "unwarn",
+    "setwarnlimit": "warnlimit",
+    "setlang": "lang",
+    "addblocklist": "addblock",
+    "rmblocklist": "rmblock",
+    "rmblocklistall": "rmblockall",
+    "blocklistmode": "blockmode",
+    "rmallowlist": "unallow",
+    "rmallowlistall": "rmallowall",
+}
+
 COMMANDS: list[tuple[str, str]] = [
     ("start",  ""),
     ("help",   ""),
@@ -609,6 +629,13 @@ COMMANDS: list[tuple[str, str]] = [
     # שידור לכל המשתמשים. בעל הבוט בלבד — הפקודה בודקת זאת בעצמה,
     # והיא אינה מופיעה לאיש אחר.
     ("announce", "settings.write"),
+    # ערוץ יומן — פעולות הקבוצה בזמן אמת, לא הודעות של אנשים.
+    ("setlog",   "settings.write"),
+    ("unsetlog", "settings.write"),
+    ("log",      "settings.read"),
+    # שמות שמשתמשי Rose מקלידים
+    ("tban",     "user.ban"),
+    ("tmute",    "user.mute"),
     ("say",      "chat.say"),
     ("del",      "msg.delete"),
     ("pin",      "chat.pin"),
@@ -823,13 +850,15 @@ HELP_CATS: tuple[tuple[str, str, tuple[str, ...]], ...] = (
                      "lang", "info", "stats", "adminlist", "roles")),
     ("greet", "👋", ("welcome", "goodbye", "setwelcome", "setgoodbye",
                      "rules", "setrules", "vars", "cleanservice")),
-    ("mod", "🛡️", ("ban", "unban", "mute", "unmute", "kick", "sban", "dban",
+    ("mod", "🛡️", ("ban", "unban", "mute", "unmute", "kick", "tban", "tmute",
+                   "sban", "dban",
                    "smute", "dmute", "skick", "dkick", "del", "purge",
                    "spurge", "purgefrom", "purgeto", "delall")),
     ("warns", "⚠️", ("warn", "unwarn", "warns", "dwarn", "swarn",
                      "warnings", "warnlimit", "resetwarns", "setwarnmode")),
     ("locks", "🔒", ("lock", "unlock", "locks", "locktypes", "lockdown",
-                     "silent", "here", "announce")),
+                     "silent", "here", "announce",
+                     "setlog", "unsetlog", "log")),
     ("filters", "🧹", ("filter", "filteradd", "filterbulk", "filteritems",
                        "stop",
                        "stopall", "filters", "addblock",

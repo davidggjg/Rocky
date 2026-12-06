@@ -33,6 +33,7 @@ import logging
 import os
 import re
 import sys
+import secrets
 import time
 from functools import wraps
 from typing import Callable, Optional
@@ -1743,6 +1744,12 @@ async def _enforce(msg: Message, action: str, duration: Optional[int],
     audit.log(msg.chat.id, log_action, target_id=msg.from_user.id,
               actor_kind="bot", reason=label, after=action,
               source="policy", severity=severity)
+    await _to_log(msg.chat.id,
+                  i18n.t("log.line", lang.for_chat(msg.chat.id),
+                         what=i18n.t(f"act.{action}",
+                                     lang.for_chat(msg.chat.id)),
+                         who=tpl.esc(_name(msg)),
+                         why=tpl.esc(label or log_action)), severity)
     # **קצב אינו עבירה.**
     #
     # עונש על קצב נרשם באמון, האמון הנמוך חזר כאות חשד על ההודעה
@@ -2784,7 +2791,7 @@ async def cmd_filters(msg: Message):
                 if trg else T(msg, "filter.none"))
 
 
-@dp.message(Command("addblock"))
+@dp.message(Command("addblock", "addblocklist"))
 @needs("blocklist.write")
 async def cmd_addblock(msg: Message):
     touch(msg)
@@ -2807,7 +2814,7 @@ async def cmd_addblock(msg: Message):
     await reply(msg, T(msg, "block.added", pattern=raw))
 
 
-@dp.message(Command("rmblock"))
+@dp.message(Command("rmblock", "rmblocklist"))
 @needs("blocklist.write")
 async def cmd_rmblock(msg: Message):
     touch(msg)
@@ -2897,6 +2904,109 @@ async def cmd_announce(msg: Message):
     db.set(0, "announce_draft", rest)
     await send(msg.chat.id, i18n.t("ann.preview", lg, n=n), is_group=False)
     await send(msg.chat.id, rest, is_group=False)
+
+
+# ── ערוץ יומן ─────────────────────────────────────────────────────────────
+#
+# לרוז יש את זה ולנו לא היה: ערוץ שבו רואים כל פעולה שנעשתה
+# בקבוצה, בזמן אמת. היומן אצלנו נשמר במסד ונצפה דרך הפאנל —
+# וזה טוב לחקירה, אבל חסר למי שרוצה לראות דברים קורים.
+#
+# **מה לא נשלח לשם:** הודעות של אנשים. היומן אומר *מה נעשה*,
+# לא *מה נכתב*. ערוץ שמשכפל את הקבוצה הוא ציתות, לא יומן.
+LOG_KEY = "log_channel"
+LOG_MIN = "log_min"              # רמת חומרה מינימלית
+
+
+async def _to_log(chat_id: int, text: str, severity: str = "info") -> None:
+    """שולח שורת יומן לערוץ של הקבוצה, אם הוגדר אחד.
+
+    כישלון אינו מפיל כלום: ערוץ שנמחק או שהבוט הוסר ממנו לא אמור
+    לשבור אכיפה. הוא נרשם, וההגדרה נשארת — כדי שלא נאבד אותה על
+    תקלה חולפת."""
+    target = _int(db.get(chat_id, LOG_KEY, "0"), 0)
+    if not target:
+        return
+    order = {"info": 0, "low": 1, "medium": 2, "high": 3, "critical": 4}
+    floor = db.get(chat_id, LOG_MIN, "low")
+    if order.get(severity, 0) < order.get(floor, 1):
+        return
+    try:
+        await bot.send_message(target, text, message_thread_id=None)
+    except TelegramAPIError as e:
+        log.info("ערוץ היומן של %s דחה הודעה: %s", chat_id, e)
+
+
+# קוד חד-פעמי שממתין להיות מודבק בערוץ. ‎{קוד: (קבוצה, מתי)}‎.
+_log_codes: dict[str, tuple[int, float]] = {}
+LOG_CODE_TTL = 600.0
+
+
+@dp.message(Command("setlog"))
+@needs("settings.write")
+async def cmd_setlog(msg: Message):
+    """מחבר ערוץ יומן בשני צעדים, ושניהם מוכיחים משהו.
+
+    הפקודה כאן נותנת קוד; הדבקתו **בערוץ** היא מה שמקשר. כך אנחנו
+    יודעים שני דברים שאי אפשר לדעת אחרת: שלאדם יש גישה גם לקבוצה
+    וגם לערוץ, ושהבוט באמת יכול לכתוב שם. הגדרה שמתקבלת בקבוצה
+    ונכשלת בערוץ היא בדיוק סוג התקלה שמתגלה שבוע אחר כך, כשמישהו
+    שואל למה היומן ריק."""
+    touch(msg)
+    code = f"RK-{secrets.token_hex(3).upper()}"
+    now = time.time()
+    for k, (_c, when) in list(_log_codes.items()):
+        if now - when > LOG_CODE_TTL:
+            _log_codes.pop(k, None)
+    _log_codes[code] = (msg.chat.id, now)
+    await reply(msg, T(msg, "log.code", code=code))
+
+
+@dp.channel_post()
+async def on_channel_post(post: Message):
+    """קוד שהודבק בערוץ — מחבר אותו לקבוצה שביקשה.
+
+    הודעת ערוץ אינה נושאת שולח, ולכן אי אפשר לבדוק כאן הרשאות.
+    מה שמחליף אותן הוא הקוד עצמו: הוא נוצר רק בתוך הקבוצה, על
+    ידי מי שמורשה לשנות הגדרות, והוא פג אחרי עשר דקות."""
+    code = (post.text or "").strip().upper()
+    got = _log_codes.pop(code, None)
+    if got is None:
+        return
+    chat_id, when = got
+    if time.time() - when > LOG_CODE_TTL:
+        return
+    db.set(chat_id, LOG_KEY, str(post.chat.id))
+    audit.log(chat_id, "log.set", actor_kind="system",
+              after=str(post.chat.id), severity="medium")
+    lg = lang.for_chat(chat_id)
+    with contextlib.suppress(TelegramAPIError):
+        await bot.send_message(post.chat.id, i18n.t("log.linked", lg))
+    with contextlib.suppress(TelegramAPIError):
+        await bot.send_message(chat_id, i18n.t("log.linked_group", lg))
+
+
+@dp.message(Command("unsetlog"))
+@needs("settings.write")
+async def cmd_unsetlog(msg: Message):
+    touch(msg)
+    db.set(msg.chat.id, LOG_KEY, "0", msg.from_user.id)
+    audit.log(msg.chat.id, "log.unset", actor_id=msg.from_user.id,
+              severity="medium")
+    await reply(msg, T(msg, "log.off"))
+
+
+@dp.message(Command("log"))
+@needs("settings.read")
+async def cmd_log(msg: Message):
+    """מצב ערוץ היומן, ומה הסף שלו."""
+    touch(msg)
+    target = _int(db.get(msg.chat.id, LOG_KEY, "0"), 0)
+    if not target:
+        await reply(msg, T(msg, "log.none"))
+        return
+    await reply(msg, T(msg, "log.state", chat=str(target),
+                       level=db.get(msg.chat.id, LOG_MIN, "low")))
 
 
 @dp.message(Command("rules"))
@@ -3650,7 +3760,7 @@ async def cmd_warnings(msg: Message):
     await reply(msg, T(msg, "warns.history", name=_named(msg, t), list=lines))
 
 
-@dp.message(Command("warnlimit"))
+@dp.message(Command("warnlimit", "setwarnlimit"))
 @needs("settings.write")
 async def cmd_warnlimit(msg: Message):
     touch(msg)
@@ -3988,7 +4098,7 @@ async def cmd_allow(msg: Message):
     await reply(msg, T(msg, "allow.added", value=tpl.esc(value)))
 
 
-@dp.message(Command("unallow"))
+@dp.message(Command("unallow", "rmallowlist"))
 @needs("settings.write")
 async def cmd_unallow(msg: Message):
     touch(msg)
@@ -5015,7 +5125,7 @@ async def cmd_stopall(msg: Message):
     await reply(msg, T(msg, "filters.cleared", n=n))
 
 
-@dp.message(Command("rmblockall"))
+@dp.message(Command("rmblockall", "rmblocklistall"))
 @needs("blocklist.write")
 async def cmd_rmblockall(msg: Message):
     touch(msg)
@@ -5025,7 +5135,7 @@ async def cmd_rmblockall(msg: Message):
     await reply(msg, T(msg, "block.cleared", n=n))
 
 
-@dp.message(Command("rmallowall"))
+@dp.message(Command("rmallowall", "rmallowlistall"))
 @needs("settings.write")
 async def cmd_rmallowall(msg: Message):
     touch(msg)
@@ -5105,7 +5215,7 @@ async def cmd_captchafail(msg: Message):
     await reply(msg, T(msg, "set.done", key="captcha_fail", value=parts[1].lower()))
 
 
-@dp.message(Command("blockmode"))
+@dp.message(Command("blockmode", "blocklistmode"))
 @needs("blocklist.write")
 async def cmd_blockmode(msg: Message):
     touch(msg)
@@ -5624,7 +5734,7 @@ async def cmd_unpin(msg: Message):
     await reply(msg, T(msg, "pin.off"))
 
 
-@dp.message(Command("lang"))
+@dp.message(Command("lang", "setlang"))
 async def cmd_lang(msg: Message):
     """בורר השפה. בקבוצה — למנהלים בלבד, כי זה משנה לכולם.
 
@@ -5861,6 +5971,33 @@ async def cmd_kick(msg: Message):
     touch(msg); await _mod_cmd(msg, "kick", "user.kick")
 
 
+# ── שמות שמשתמשי Rose מצפים להם ───────────────────────────────────────────
+#
+# מי שעובר מבוט אחר מקליד את מה שהוא מכיר, ופקודה שאינה קיימת
+# נראית כמו בוט חסר — גם כשהיכולת קיימת בדיוק, בשם אחר. ‎/ban 2h‎
+# כבר תמך במשך זמן; מה שחסר היה השם.
+@dp.message(Command("tban"))
+@needs("user.ban")
+async def cmd_tban(msg: Message):
+    """חסימה זמנית. זהה ל-‎/ban <זמן>‎, ודורשת את הזמן במפורש."""
+    touch(msg)
+    if not _parse_duration(((msg.text or "").split() + [""])[1]):
+        await reply(msg, T(msg, "mod.need_time", cmd="/tban"))
+        return
+    await _mod_cmd(msg, "ban", "user.ban")
+
+
+@dp.message(Command("tmute"))
+@needs("user.mute")
+async def cmd_tmute(msg: Message):
+    """השתקה זמנית. זהה ל-‎/mute <זמן>‎."""
+    touch(msg)
+    if not _parse_duration(((msg.text or "").split() + [""])[1]):
+        await reply(msg, T(msg, "mod.need_time", cmd="/tmute"))
+        return
+    await _mod_cmd(msg, "mute", "user.mute")
+
+
 @dp.message(Command("unban"))
 @needs("user.unban")
 async def cmd_unban(msg: Message):
@@ -5909,7 +6046,7 @@ async def cmd_warn(msg: Message):
         await reply(msg, T(msg, "warn.added", n=out.warns) + tail)
 
 
-@dp.message(Command("unwarn"))
+@dp.message(Command("unwarn", "rmwarn"))
 @needs("user.unwarn")
 async def cmd_unwarn(msg: Message):
     touch(msg)
