@@ -2321,6 +2321,54 @@ def test_federation():
     ok("עזיבה", F.join(g.fed_id, C) and F.leave(C) == 1
        and F.of_chat(C) is None)
 
+    # ── מה שמנהל רשת צריך לראות מבחוץ ──────────────────────────────────
+    h = F.create("רשת ג", OWNER)
+    ok("שינוי שם", F.rename(h.fed_id, "רשת חדשה", OWNER)
+       and F.get(h.fed_id).name == "רשת חדשה")
+    ok("זר אינו משנה שם", not F.rename(h.fed_id, "שלי", MOD)
+       and F.get(h.fed_id).name == "רשת חדשה")
+    ok("שם ריק לא מוחק שם", not F.rename(h.fed_id, "   ", OWNER)
+       and F.get(h.fed_id).name == "רשת חדשה")
+
+    F.add_admin(h.fed_id, MOD)
+    mine = [x.fed_id for x in F.owned_by(OWNER)]
+    helping = [x.fed_id for x in F.admin_of(MOD)]
+    ok("בבעלותי", h.fed_id in mine)
+    ok("אני עוזר בה", helping == [h.fed_id])
+    ok("בעלים אינו מופיע כעוזר", F.admin_of(OWNER) == [])
+
+    F.ban(h.fed_id, SPAMMER, "פרסום", OWNER)
+    F.ban(g.fed_id, SPAMMER, "", OWNER)
+    where = {x.fed_id for x in F.banned_in(SPAMMER)}
+    ok("חסום בשתיים", where == {h.fed_id, g.fed_id})
+    ok("נקי אינו חסום באף אחת", F.banned_in(777) == [])
+
+    rows = F.ban_rows(h.fed_id)
+    ok("ייצוא מחזיר שורה לכל חסימה", len(rows) == 1)
+    ok("הייצוא נושא מזהה וסיבה",
+       rows[0]["user_id"] == SPAMMER and rows[0]["reason"] == "פרסום")
+    ok("ייצוא של פדרציה ריקה", F.ban_rows("אין_כזה") == [])
+
+    # ── קובץ החסימות ───────────────────────────────────────────────────
+    raw = fed.dumps("רשת חדשה", rows)
+    back = fed.parse(raw)
+    ok("הלוך ושוב", back == [{"user_id": SPAMMER, "reason": "פרסום"}])
+    ok("גם מ-bytes", fed.parse(raw.encode()) == back)
+    ok("רשימה חשופה מתקבלת",
+       fed.parse('[{"user_id": "9"}]') == [{"user_id": 9, "reason": ""}])
+    ok("לא JSON", fed.parse("שלום") is None)
+    ok("JSON שאינו קובץ חסימות", fed.parse('{"bans": 3}') is None)
+    ok("שורה בלי מזהה מדולגת ולא מפילה את השאר",
+       fed.parse('[{"reason": "x"}, {"user_id": 5}]')
+       == [{"user_id": 5, "reason": ""}])
+    ok("סיבה ארוכה נחתכת",
+       len(fed.parse('[{"user_id": 5, "reason": "%s"}]' % ("א" * 900))
+           [0]["reason"]) == 200)
+    ok("תקרת שורות",
+       len(fed.parse("[%s]" % ",".join('{"user_id": %d}' % i
+                                       for i in range(fed.IMPORT_CAP + 20))))
+       == fed.IMPORT_CAP)
+
 
 # ── מוניטין ───────────────────────────────────────────────────────────────
 def test_reputation():

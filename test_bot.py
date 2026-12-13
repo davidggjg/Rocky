@@ -1291,7 +1291,7 @@ SILENT_OK = {"pinned", "announce"}
 # ‎log‎ בלי ערוץ מחובר מסביר איך לחבר אחד — ‎/setlog‎. זו הפניה
 # נכונה, כמו רשימה ריקה שמסבירה איך יוצרים את הפריט הראשון.
 POINTERS = {"log",
-            "notes", "filters", "blocklist", "cmds", "scheduled",
+            "notes", "filters", "blocklist", "cmds", "scheduled", "myfeds",
             "allowlist", "approved", "diag", "security", "help", "start",
             "disabled", "automation", "locks", "reportlist", "purgeto",
             "settings", "aikeys", "import", "simulate"}

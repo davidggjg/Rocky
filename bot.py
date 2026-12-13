@@ -81,6 +81,7 @@ import evidence as evi                          # noqa: E402
 import voice                                    # noqa: E402
 from allowlist import Allowlist                 # noqa: E402
 from antiflood import AntiFlood                 # noqa: E402
+import federation                               # noqa: E402
 from federation import Federations              # noqa: E402
 from reputation import Reputation               # noqa: E402
 from audit import Audit                         # noqa: E402
@@ -1269,6 +1270,20 @@ async def _fetch_file(file_id: str) -> bytes:
         log.warning("הורדת קובץ נכשלה: %s", e)
         return b""
     return buf.getvalue()
+
+
+async def _dm_document(user_id: int, doc, caption: str) -> bool:
+    """שולח קובץ בפרטי, ואומר אם זה הצליח.
+
+    מי שלא פתח שיחה עם הבוט אינו יכול לקבל ממנו קובץ. בלי להחזיר
+    את זה כלפי מעלה, הקבוצה קיבלה "שלחתי לך בפרטי" ואיש לא קיבל
+    כלום — וזה בדיוק המקרה שבו אדם מחכה לגיבוי שלא הגיע."""
+    try:
+        await bot.send_document(user_id, doc, caption=caption)
+    except TelegramAPIError as e:
+        log.info("שליחת קובץ בפרטי נכשלה ל-%s: %s", user_id, e)
+        return False
+    return True
 
 
 async def _check_image(msg: Message, lg: str) -> bool:
@@ -4190,12 +4205,12 @@ async def cmd_export(msg: Message):
     audit.log(msg.chat.id, "chat.export", actor_id=msg.from_user.id,
               severity="high")
     counts = T(msg, "export.counts", **backup.counts(data))
-    with contextlib.suppress(TelegramAPIError):
-        await bot.send_document(
-            msg.from_user.id,
-            BufferedInputFile(raw, filename=f"groupos-{msg.chat.id}.json"),
-            caption=T(msg, "export.done", n=counts))
-    await reply(msg, T(msg, "export.done", n=counts))
+    sent = await _dm_document(
+        msg.from_user.id,
+        BufferedInputFile(raw, filename=f"groupos-{msg.chat.id}.json"),
+        T(msg, "export.done", n=counts))
+    await reply(msg, T(msg, "export.done", n=counts) if sent
+                else T(msg, "err.dm_blocked"))
 
 
 @dp.message(Command("import"))
@@ -4859,6 +4874,14 @@ async def cmd_fban(msg: Message):
     if t is None:
         await reply(msg, T(msg, "target.usage"))
         return
+    # מנהל פדרציה מחזיק את כל הקבוצות שלה. חסימה שלו היא הדרך
+    # הקצרה ביותר להפיל רשת שלמה, ולכן היא דורשת הורדה קודם.
+    if t == f.owner_id or feds.is_admin(f.fed_id, t):
+        await reply(msg, T(msg, "fed.ban_staff"))
+        return
+    if t == msg.from_user.id:
+        await reply(msg, T(msg, "fed.ban_self"))
+        return
     reason = " ".join(a for a in (msg.text or "").split()[1:]
                       if not a.startswith("@") and not a.lstrip("-").isdigit())
     feds.ban(f.fed_id, t, reason, msg.from_user.id)
@@ -4924,6 +4947,238 @@ async def cmd_fedbans(msg: Message):
                            f"• {_named(msg, r['user_id'])} — "
                            f"{tpl.esc(r['reason'] or '—')}" for r in rows)
                        or "—"))
+
+
+@dp.message(Command("fedadmins"))
+@needs("settings.read")
+async def cmd_fedadmins(msg: Message):
+    """מי מנהל את הפדרציה. בעלים ראשון, כי הוא היחיד שיכול למחוק."""
+    touch(msg)
+    f = _fed_here(msg)
+    if f is None:
+        await reply(msg, T(msg, "fed.none"))
+        return
+    rows = [f"👑 {_named(msg, f.owner_id)}"]
+    rows += [f"• {_named(msg, u)}" for u in feds.admins(f.fed_id)
+             if u != f.owner_id]
+    await reply(msg, T(msg, "fed.admins_list", name=tpl.esc(f.name),
+                       list="\n".join(rows)))
+
+
+@dp.message(Command("feddemote"))
+@needs("fed.manage")
+async def cmd_feddemote(msg: Message):
+    """מוריד מנהל פדרציה. רק הבעלים, ולא את עצמו."""
+    touch(msg)
+    f = _fed_here(msg)
+    if f is None or f.owner_id != msg.from_user.id:
+        await reply(msg, T(msg, "fed.not_owner" if f else "fed.none"))
+        return
+    t = _target_of(msg)
+    if t is None:
+        await reply(msg, T(msg, "target.usage"))
+        return
+    if t == f.owner_id:
+        await reply(msg, T(msg, "fed.not_owner_self"))
+        return
+    if not feds.remove_admin(f.fed_id, t):
+        await reply(msg, T(msg, "fed.was_not_admin", name=_named(msg, t)))
+        return
+    audit.log(msg.chat.id, "fed.demote", actor_id=msg.from_user.id,
+              target_id=t, after=f.fed_id, severity="medium")
+    await reply(msg, T(msg, "fed.demoted", name=_named(msg, t)))
+
+
+@dp.message(Command("feddemoteme"))
+async def cmd_feddemoteme(msg: Message):
+    """התפטרות מניהול פדרציה.
+
+    בלי זה מנהל שרוצה לצאת תלוי בבעלים שיוריד אותו, וזה לא תמיד
+    קורה. הבעלים אינו יכול להתפטר — אין למי להעביר."""
+    touch(msg)
+    f = _fed_here(msg)
+    if f is None:
+        await reply(msg, T(msg, "fed.none"))
+        return
+    if f.owner_id == msg.from_user.id:
+        await reply(msg, T(msg, "fed.owner_cant_leave"))
+        return
+    if not feds.is_admin(f.fed_id, msg.from_user.id):
+        await reply(msg, T(msg, "fed.not_admin"))
+        return
+    feds.remove_admin(f.fed_id, msg.from_user.id)
+    await reply(msg, T(msg, "fed.left_admin", name=tpl.esc(f.name)))
+
+
+@dp.message(Command("myfeds"))
+async def cmd_myfeds(msg: Message):
+    """הפדרציות שלי — בנפרד: אלה שבבעלותי ואלה שאני עוזר בהן."""
+    touch(msg)
+    mine = feds.owned_by(msg.from_user.id)
+    helping = feds.admin_of(msg.from_user.id)
+    if not mine and not helping:
+        await reply(msg, T(msg, "fed.mine_none"))
+        return
+    parts = []
+    if mine:
+        parts.append(T(msg, "fed.mine_owner") + "\n" + "\n".join(
+            f"👑 <b>{tpl.esc(f.name)}</b> · <code>{f.fed_id}</code> · "
+            + T(msg, "fed.mine_counts", chats=len(feds.chats(f.fed_id)),
+                bans=feds.count_bans(f.fed_id)) for f in mine))
+    if helping:
+        parts.append(T(msg, "fed.mine_admin") + "\n" + "\n".join(
+            f"• <b>{tpl.esc(f.name)}</b> · <code>{f.fed_id}</code>"
+            for f in helping))
+    await reply(msg, "\n\n".join(parts))
+
+
+@dp.message(Command("chatfed"))
+@needs("settings.read")
+async def cmd_chatfed(msg: Message):
+    touch(msg)
+    f = _fed_here(msg)
+    await reply(msg, T(msg, "fed.chat_in", name=tpl.esc(f.name),
+                       fid=f.fed_id) if f else T(msg, "fed.none"))
+
+
+@dp.message(Command("fedstat"))
+@needs("settings.read")
+async def cmd_fedstat(msg: Message):
+    """כמה קבוצות, כמה מנהלים, כמה חסומים."""
+    touch(msg)
+    f = _fed_here(msg)
+    if f is None:
+        await reply(msg, T(msg, "fed.none"))
+        return
+    await reply(msg, T(msg, "fed.stat", name=tpl.esc(f.name), fid=f.fed_id,
+                       chats=len(feds.chats(f.fed_id)),
+                       admins=len(feds.admins(f.fed_id)) + 1,
+                       bans=feds.count_bans(f.fed_id)))
+
+
+@dp.message(Command("fbanstat"))
+@needs("settings.read")
+async def cmd_fbanstat(msg: Message):
+    """באילו פדרציות האדם הזה חסום.
+
+    זה מה שעונה על "למה הוא לא מצליח להיכנס": חסימה בפדרציה אחת
+    אינה נראית מתוך קבוצה ששייכת לאחרת."""
+    touch(msg)
+    t = _target_of(msg)
+    if t is None:
+        await reply(msg, T(msg, "target.usage"))
+        return
+    where = feds.banned_in(t)
+    if not where:
+        await reply(msg, T(msg, "fed.stat_clean", name=_named(msg, t)))
+        return
+    await reply(msg, T(msg, "fed.stat_banned", name=_named(msg, t),
+                       list="\n".join(f"• {tpl.esc(f.name)}"
+                                      for f in where)))
+
+
+@dp.message(Command("renamefed"))
+@needs("fed.manage")
+async def cmd_renamefed(msg: Message):
+    touch(msg)
+    f = _fed_here(msg)
+    if f is None:
+        await reply(msg, T(msg, "fed.none"))
+        return
+    name = (msg.text or "").split(maxsplit=1)
+    if len(name) < 2 or not name[1].strip():
+        await reply(msg, T(msg, "fed.rename_usage"))
+        return
+    if not feds.rename(f.fed_id, name[1], msg.from_user.id):
+        await reply(msg, T(msg, "fed.not_owner"))
+        return
+    await reply(msg, T(msg, "fed.renamed", name=tpl.esc(name[1].strip())))
+
+
+@dp.message(Command("delfed"))
+@needs("fed.manage")
+async def cmd_delfed(msg: Message):
+    """מוחק פדרציה — ודורש את המזהה כאישור.
+
+    מחיקה מוחקת גם את כל החסימות, ואין לה ביטול. הדבקת המזהה היא
+    מה שמבדיל בין החלטה לבין לחיצה."""
+    touch(msg)
+    f = _fed_here(msg)
+    if f is None:
+        await reply(msg, T(msg, "fed.none"))
+        return
+    arg = ((msg.text or "").split() + [""])[1]
+    if arg != f.fed_id:
+        await reply(msg, T(msg, "fed.del_confirm", fid=f.fed_id,
+                           bans=feds.count_bans(f.fed_id)))
+        return
+    if not feds.delete(f.fed_id, msg.from_user.id):
+        await reply(msg, T(msg, "fed.not_owner"))
+        return
+    audit.log(msg.chat.id, "fed.delete", actor_id=msg.from_user.id,
+              after=f.fed_id, severity="high")
+    await reply(msg, T(msg, "fed.deleted", name=tpl.esc(f.name)))
+
+
+@dp.message(Command("fbanlist"))
+@needs("fed.manage")
+async def cmd_fbanlist(msg: Message):
+    """מייצא את כל החסימות כקובץ, לגיבוי או להעברה לפדרציה אחרת."""
+    touch(msg)
+    f = _fed_here(msg)
+    if f is None or not feds.is_admin(f.fed_id, msg.from_user.id):
+        await reply(msg, T(msg, "fed.not_admin" if f else "fed.none"))
+        return
+    rows = feds.ban_rows(f.fed_id)
+    if not rows:
+        await reply(msg, T(msg, "fed.export_empty"))
+        return
+    doc = BufferedInputFile(
+        federation.dumps(f.name, rows).encode("utf-8"),
+        filename=f"fbans-{f.fed_id}.json")
+    sent = await _dm_document(msg.from_user.id, doc,
+                              T(msg, "fed.export_done", n=len(rows)))
+    await reply(msg, T(msg, "fed.export_sent", n=len(rows)) if sent
+                else T(msg, "err.dm_blocked"))
+
+
+@dp.message(Command("importfbans"))
+@needs("fed.manage")
+async def cmd_importfbans(msg: Message):
+    """קולט קובץ חסימות שיוצא מפדרציה אחרת.
+
+    נשלח **בתשובה לקובץ**. חסימה שכבר קיימת מדולגת, ולכן אפשר
+    להריץ את זה שוב בלי לדאוג."""
+    touch(msg)
+    f = _fed_here(msg)
+    if f is None or f.owner_id != msg.from_user.id:
+        await reply(msg, T(msg, "fed.not_owner" if f else "fed.none"))
+        return
+    src = msg.reply_to_message
+    if src is None or src.document is None:
+        await reply(msg, T(msg, "fed.import_usage"))
+        return
+    if (src.document.file_size or 0) > IMPORT_MAX:
+        await reply(msg, T(msg, "import.too_big"))
+        return
+    data = await _fetch_file(src.document.file_id)
+    if not data:
+        await reply(msg, T(msg, "err.failed"))
+        return
+    rows = federation.parse(data)
+    if rows is None:
+        await reply(msg, T(msg, "fed.import_bad"))
+        return
+    added = 0
+    for r in rows:
+        if feds.is_banned(f.fed_id, r["user_id"]):
+            continue
+        if feds.ban(f.fed_id, r["user_id"], r["reason"], msg.from_user.id):
+            added += 1
+    audit.log(msg.chat.id, "fed.import", actor_id=msg.from_user.id,
+              after=f"{added}", severity="high")
+    await reply(msg, T(msg, "fed.import_done", n=added,
+                       total=len(rows)))
 
 
 # ── מוניטין ───────────────────────────────────────────────────────────────

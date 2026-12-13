@@ -28,12 +28,15 @@
 """
 from __future__ import annotations
 
+import json
+
 import secrets
 import time
 from dataclasses import dataclass
 from typing import Optional
 
 ID_LEN = 10
+IMPORT_CAP = 5000          # תקרת שורות לייבוא אחד
 MAX_CHATS = 200
 
 
@@ -167,6 +170,42 @@ class Federations:
                         (fed_id,))
         return r["c"] if r else 0
 
+    def rename(self, fed_id: str, name: str, by: int) -> bool:
+        """שינוי שם. רק הבעלים — שם הוא מה שמוצג לכל הקבוצות."""
+        f = self.get(fed_id)
+        if f is None or f.owner_id != by or not name.strip():
+            return False
+        return bool(self.db.change(
+            "UPDATE federations SET name=? WHERE fed_id=?",
+            (name.strip()[:64], fed_id)))
+
+    def admin_of(self, user_id: int) -> list[Fed]:
+        """פדרציות שהוא מנהל בהן ואינו הבעלים שלהן.
+
+        נפרד מ-‎owned_by‎ בכוונה: ‎/myfeds‎ צריך להבדיל בין "שלי"
+        לבין "אני עוזר שם", כי מה שמותר בכל אחת שונה."""
+        return [Fed(r["fed_id"], r["name"], r["owner_id"]) for r in self.db.q(
+            """SELECT f.fed_id, f.name, f.owner_id FROM federations f
+               JOIN fed_admins a ON a.fed_id = f.fed_id
+               WHERE a.user_id=? AND f.owner_id<>? ORDER BY f.name""",
+            (user_id, user_id))]
+
+    def ban_rows(self, fed_id: str) -> list[dict]:
+        """כל החסימות, לייצוא. בלי תקרה — זו בדיוק המטרה."""
+        return [dict(r) for r in self.db.q(
+            """SELECT user_id, reason, by_id, ts FROM fed_bans
+               WHERE fed_id=? ORDER BY ts""", (fed_id,))]
+
+    def banned_in(self, user_id: int) -> list[Fed]:
+        """באילו פדרציות האדם הזה חסום — לכל הפדרציות שבמסד.
+
+        זה מה שעונה על "למה הוא לא יכול להיכנס": חסימה בפדרציה
+        אחת אינה נראית מתוך קבוצה ששייכת לאחרת."""
+        return [Fed(r["fed_id"], r["name"], r["owner_id"]) for r in self.db.q(
+            """SELECT f.fed_id, f.name, f.owner_id FROM federations f
+               JOIN fed_bans b ON b.fed_id = f.fed_id
+               WHERE b.user_id=? ORDER BY f.name""", (user_id,))]
+
     def delete(self, fed_id: str, by: int) -> bool:
         """מחיקה מלאה. רק בעלים, ורק במפורש."""
         f = self.get(fed_id)
@@ -176,3 +215,40 @@ class Federations:
             self.db.change(f"DELETE FROM {table} WHERE fed_id=?", (fed_id,))
         self.db.change("DELETE FROM federations WHERE fed_id=?", (fed_id,))
         return True
+
+
+# ── ייצוא וייבוא ──────────────────────────────────────────────────────────
+# הפורמט נשמר כאן ולא ב-bot, כי מי שקורא קובץ חסימות צריך לדעת מה
+# מותר בו — לא איך טלגרם מוסר אותו.
+def dumps(name: str, rows: list[dict]) -> str:
+    """קובץ החסימות כטקסט. ‎indent‎ כדי שאפשר יהיה לקרוא אותו."""
+    return json.dumps({"fed": name, "bans": rows},
+                      ensure_ascii=False, indent=1)
+
+
+def parse(raw: bytes | str) -> Optional[list[dict]]:
+    """קורא קובץ חסימות. ‎None‎ = לא קובץ חסימות.
+
+    מקבל גם רשימה חשופה, כי ייצוא של בוטים אחרים נראה כך. כל שורה
+    שאין בה מזהה מספרי מדולגת בשקט: קובץ שהורכב ביד אינו סיבה
+    לאבד את שאר השורות שבו."""
+    if isinstance(raw, bytes):
+        raw = raw.decode("utf-8", "replace")
+    try:
+        data = json.loads(raw)
+    except (ValueError, TypeError):
+        return None
+    rows = data.get("bans") if isinstance(data, dict) else data
+    if not isinstance(rows, list):
+        return None
+    out = []
+    for r in rows[:IMPORT_CAP]:
+        if not isinstance(r, dict):
+            continue
+        try:
+            uid = int(r["user_id"])
+        except (KeyError, TypeError, ValueError):
+            continue
+        out.append({"user_id": uid,
+                    "reason": str(r.get("reason") or "")[:200]})
+    return out
