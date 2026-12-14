@@ -1143,12 +1143,16 @@ async def on_group_message(msg: Message):
     if db.get(msg.chat.id, "xp", "1") == "1":
         up = rep.on_message(msg.chat.id, msg.from_user.id)
         if up and db.get(msg.chat.id, "levelup", "0") == "1":
+            # **בלי ניקוי.** הניקוי האוטומטי נבנה לתשובות על פקודות
+            # ניהול, שהן רעש. עליית רמה היא ההפך: איש לא הקליד כלום,
+            # היא מופנית לחבר עצמו, והיא כל מה שהמתג הזה עושה. מי
+            # שהדליק אותו וראה את ההודעה נעלמת אחרי חצי דקה הסיק
+            # שהמתג לא עובד — וההודעה דווקא נשלחה.
             await send(msg.chat.id,
                        i18n.t("rep.levelup", lg,
                               mention=tpl.mention(msg.from_user.id,
                                                   _name(msg)),
                               level=up.level),
-                       clean_after=clean_delay(msg.chat.id) or None,
                        thread_id=_thread_of(msg))
 
     # החרגת משתמש קודמת לכל בדיקה. מי שהוחרג במפורש לא נבדק, אחרת
@@ -6874,8 +6878,9 @@ def _screen_for(chat_id: int, name: str, arg: str) -> Optional[panel.Screen]:
         return panel.switch_groups_screen(chat_id, _switch_values(chat_id),
                                           lg)
     if name == "swg":
-        return panel.switch_group_screen(chat_id, arg,
-                                         _switch_values(chat_id), lg)
+        return panel.switch_group_screen(
+            chat_id, arg, _switch_values(chat_id), lg,
+            clean=db.get(chat_id, "autoclean", "30"))
     if name == "swhelp":
         return panel.switches_help(chat_id, lg)
     if name == "texts":
@@ -7285,7 +7290,12 @@ async def on_callback(q: CallbackQuery):
             db.set(chat_id, "silent",
                    "0" if db.get(chat_id, "silent", "1") == "1" else "1",
                    q.from_user.id)
-        await _edit(q, _screen_for(chat_id, "settings", ""))
+        # הכפתור הזה יושב גם בתפריט "מה מנקים". מי שלחץ עליו שם
+        # רוצה להישאר שם ולראות את המספר משתנה, ולא לקפוץ להגדרות.
+        if arg == "swg":
+            await _edit(q, _screen_for(chat_id, "swg", "clean"))
+        else:
+            await _edit(q, _screen_for(chat_id, "settings", ""))
         await q.answer(i18n.t("saved", lg))
         return
 

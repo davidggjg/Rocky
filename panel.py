@@ -433,13 +433,24 @@ def switch_groups_screen(chat_id: int, values: dict,
 
 
 def switch_group_screen(chat_id: int, group: str, values: dict,
-                        lang: str = i18n.DEFAULT) -> Optional[Screen]:
+                        lang: str = i18n.DEFAULT,
+                        clean: str = "") -> Optional[Screen]:
     """נושא אחד. אותה תצוגה כמו קודם, על פחות מתגים."""
     found = next((g for g in SWITCH_GROUPS if g[0] == group), None)
     if found is None:
         return None
     _key, label, members = found
     rows = _switch_rows(chat_id, members, values, lang)
+    # המחיקה האוטומטית של תשובות אינה מתג אלא מספר שניות, ולכן היא
+    # ישבה רק במסך ההגדרות. מי שפתח "מה מנקים" כדי לבדוק מה נמחק
+    # אצלו לא ראה שם את ההגדרה **היחידה** שמוחקת — וכשהודעה נעלמה
+    # לו אחרי חצי דקה, המסך הזה אמר לו שלא מנקים כלום.
+    if group == "clean" and clean:
+        rows.append([(
+            i18n.t("clean.after", lang) + ": "
+            + (i18n.t("settings.seconds", lang, n=clean) if clean != "0"
+               else i18n.t("settings.off", lang)),
+            cb(chat_id, "clean", "swg"))])
     rows.append([(i18n.t("menu.back", lang), cb(chat_id, "sws"))])
     return Screen(f"<b>{i18n.t(label, lang)}</b>\n\n"
                   + i18n.t("sw.hint", lang), rows)

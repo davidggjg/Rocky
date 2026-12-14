@@ -59,6 +59,7 @@ import panel                                               # noqa: E402
 import i18n                                                # noqa: E402
 import templates as _tpl                                   # noqa: E402
 import permissions                                         # noqa: E402
+import reputation as repmod                                # noqa: E402
 
 CHAT, ADM, USER, BAD = -1001234567890, 90, 11, 13
 
@@ -4460,6 +4461,57 @@ async def test_rose_parity():
     B.db.set(CHAT, B.LOG_KEY, "0")
 
 
+async def test_levelup_survives():
+    """הודעת עליית רמה אינה נמחקת, וגם רואים במסך מה כן נמחק.
+
+    מי שהדליק את המתג וראה את ההודעה נעלמת אחרי חצי דקה הסיק
+    שהמתג לא עובד — וההודעה דווקא נשלחה. תפריט "מה מנקים" הראה לו
+    באותו רגע שלא מנקים כלום, כי המחיקה היחידה שפועלת שם היא מספר
+    שניות שישב רק במסך אחר."""
+    section("עליית רמה נשארת")
+    B.db.set(CHAT, "xp", "1")
+    B.db.set(CHAT, "levelup", "1")
+    B.db.set(CHAT, "autoclean", "30")
+    B.rep.reset(CHAT, USER)
+    B.rep.on_message(CHAT, USER, now=0.0)
+    # קצת מתחת לסף הרמה הראשונה, כדי שההודעה הבאה תעלה רמה
+    B.db.run("""UPDATE reputation SET xp=?, last_xp=0
+                WHERE chat_id=? AND user_id=?""",
+             (repmod.xp_for_level(1) - 1, CHAT, USER))
+
+    seen = []
+    real_send = B.send
+
+    async def spy(chat_id, text, *, is_group=True, markup=None,
+                  clean_after=None, thread_id=None, to_user=None):
+        seen.append((text, clean_after))
+        return await real_send(chat_id, text, is_group=is_group,
+                               markup=markup, clean_after=clean_after,
+                               thread_id=thread_id, to_user=to_user)
+
+    B.send = spy
+    try:
+        await B.on_group_message(msg("הודעה רגילה", uid=USER, mid=9880))
+    finally:
+        B.send = real_send
+    hit = [c for t, c in seen if "2" in t or "רמה" in t or "level" in t.lower()]
+    ok("ההודעה נשלחה", bool(hit), str(seen[-2:]))
+    ok("ואינה נמחקת אחרי חצי דקה", hit and all(c is None for c in hit),
+       str(hit))
+    B.db.set(CHAT, "levelup", "0")
+    B.db.set(CHAT, "autoclean", "0")
+
+    # ומסך "מה מנקים" אומר כמה שניות, ולא מסתיר את זה במסך אחר
+    sc = panel.switch_group_screen(CHAT, "clean", B._switch_values(CHAT),
+                                   "he", clean="30")
+    labels = [c[0] for row in sc.rows for c in row]
+    ok("תפריט הניקוי מציג את המחיקה האוטומטית",
+       any("30" in l for l in labels), str(labels[-3:]))
+    ok("והכפתור חוזר לאותו מסך",
+       any(c[1].endswith(":clean:swg") for row in sc.rows for c in row),
+       str([c[1] for row in sc.rows for c in row][-2:]))
+
+
 async def main() -> int:
     B.bot = FakeBot()
     B.sync_admins = fake_admins
@@ -4538,6 +4590,7 @@ async def main() -> int:
     await test_sweep_is_parallel_and_bounded()
     await test_owner_announce()
     await test_rose_parity()
+    await test_levelup_survives()
     await test_evidence_flow()
     await test_filter_file()
     await test_ephemeral()
