@@ -4512,6 +4512,90 @@ async def test_levelup_survives():
        str([c[1] for row in sc.rows for c in row][-2:]))
 
 
+async def test_resync_reports_and_repairs():
+    """רענון: סוגר עכשיו, מסביר למה, ומחזיר קבוצה שירדה מהרשימה.
+
+    "לא סגר את הקבוצות" הוא התלונה שאין עליה תשובה בלי זה. הלולאה
+    רצה כל דקה, אז השאלה אינה "להריץ שוב" אלא *לראות*: מה הלוח
+    רוצה, מה הקבוצה באמת, ומי מחזיק את הנעילה. ובמקרה אחד — למה
+    הקבוצה לא נבדקה בכלל."""
+    section("רענון הסגירה")
+    B.perms.set_role(CHAT, ADM, "owner")
+    B.db.set(CHAT, "tz", "Asia/Jerusalem")
+    B.db.set(CHAT, "shabbat", "0")
+
+    # בלי לוח ובלי שבת — אומרים את זה, ולא מעמידים פנים שרעננו
+    B.db.set(CHAT, "hours", "")
+    out = await _out(B.cmd_resync, msg("/resync", uid=ADM, mid=9900))
+    ok("בלי הגדרות הרענון מסביר שאין מה לסגור",
+       "/hours" in out and "/shabbat" in out, out[:90])
+
+    # לוח שסגור בכל השעות: הקבוצה חייבת להיסגר עכשיו
+    always = ", ".join(f"{d}=closed" for d in B.grouphours.DAYS)
+    B.db.set(CHAT, "hours", B.grouphours.format_sched(
+        B.grouphours.parse(always)))
+    B.db.set(CHAT, "lockdown", "0")
+    B.db.set(CHAT, B.AUTOLOCK_KEY, "")
+    out = await _out(B.cmd_resync, msg("/resync", uid=ADM, mid=9901))
+    ok("לוח סגור → הקבוצה ננעלת ברענון",
+       B.db.get(CHAT, "lockdown", "0") == "1", out[:120])
+    ok("והתשובה אומרת שהיא נסגרה עכשיו",
+       "נסגרה עכשיו" in out or "closed it just now" in out, out[:160])
+    ok("ומי מחזיק את הנעילה",
+       B.db.get(CHAT, B.AUTOLOCK_KEY, "") == "hours",
+       B.db.get(CHAT, B.AUTOLOCK_KEY, ""))
+    ok("ומראה את השעה אצל הקבוצה", "🕐" in out, out[:120])
+
+    # הרצה שנייה אינה מכריזה על שינוי שלא קרה
+    out = await _out(B.cmd_resync, msg("/resync", uid=ADM, mid=9902))
+    ok("רענון חוזר אומר שכבר תקין",
+       "כבר" in out or "already" in out, out[:120])
+
+    # קבוצה שירדה מרשימת הסריקה חוזרת, והרענון אומר שזאת הסיבה
+    B.db.run("UPDATE chats SET active=0 WHERE chat_id=?", (CHAT,))
+    out = await _out(B.cmd_resync, msg("/resync", uid=ADM, mid=9903))
+    row = B.db.one("SELECT active FROM chats WHERE chat_id=?", (CHAT,))
+    ok("קבוצה שירדה מהרשימה חוזרת ברענון", row and row["active"] == 1,
+       str(row and row["active"]))
+    ok("והתשובה מסבירה שזאת הסיבה",
+       "⚠️" in out, out[-160:])
+
+    # ── ובפרטי: כל הקבוצות בבת אחת ───────────────────────────────────
+    # מי שמנהל עשרים קבוצות לא ייכנס לכל אחת כדי לגלות איזו לא נסגרה.
+    B.db.set(CHAT, "hours", always)
+    B.db.set(CHAT, "lockdown", "0")
+    B.db.set(CHAT, B.AUTOLOCK_KEY, "")
+    OWNER = 8658294616
+    real_owner = B.OWNER_ID
+    B.OWNER_ID = OWNER
+    try:
+        pm = Message(message_id=9904, date=dt.datetime.now(),
+                     chat=Chat(id=OWNER, type="private"),
+                     from_user=User(id=OWNER, is_bot=False, first_name="D"),
+                     text="/resync")
+        out = await _out(B.cmd_resync, pm)
+        ok("רענון בפרטי סורק את כל הקבוצות",
+           "🔄" in out and ("נבדקו" in out or "checked" in out), out[:120])
+        ok("והקבוצה אכן נסגרה בסבב",
+           B.db.get(CHAT, "lockdown", "0") == "1", out[:160])
+        ok("ומפרט מה נסגר עכשיו",
+           "🔒" in out, out[:200])
+
+        # מי שאינו בעלים אינו מקבל סריקה על כל הקבוצות
+        other = Message(message_id=9905, date=dt.datetime.now(),
+                        chat=Chat(id=4242, type="private"),
+                        from_user=User(id=4242, is_bot=False, first_name="x"),
+                        text="/resync")
+        out = await _out(B.cmd_resync, other)
+        ok("לא-בעלים מופנה לקבוצה", "🔄" not in out, out[:90])
+    finally:
+        B.OWNER_ID = real_owner
+
+    B.db.set(CHAT, "hours", "")
+    B.db.set(CHAT, "lockdown", "0")
+    B.db.set(CHAT, B.AUTOLOCK_KEY, "")
+
+
 async def main() -> int:
     B.bot = FakeBot()
     B.sync_admins = fake_admins
@@ -4591,6 +4675,7 @@ async def main() -> int:
     await test_owner_announce()
     await test_rose_parity()
     await test_levelup_survives()
+    await test_resync_reports_and_repairs()
     await test_evidence_flow()
     await test_filter_file()
     await test_ephemeral()

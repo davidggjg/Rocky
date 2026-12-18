@@ -626,6 +626,8 @@ ALIASES: dict[str, str] = {
     "blocklistmode": "blockmode",
     "rmallowlist": "unallow",
     "rmallowlistall": "rmallowall",
+    # לא מרוז: "רענון" הוא המילה שאנשים מחפשים, ו-‎resync‎ אינה.
+    "refresh": "resync",
 }
 
 COMMANDS: list[tuple[str, str]] = [
@@ -785,6 +787,7 @@ COMMANDS: list[tuple[str, str]] = [
     ("settings", "settings.read"),
     ("shabbat",  "settings.write"),
     ("hours",    "settings.write"),
+    ("resync",   "settings.write"),
     ("ai",       "settings.write"),
     ("aivision", "settings.write"),
     ("aivoice",  "settings.write"),
@@ -902,7 +905,7 @@ HELP_CATS: tuple[tuple[str, str, tuple[str, ...]], ...] = (
     ("auto", "⏰", ("schedule", "scheduled", "unschedule", "automation",
                    "addauto", "rmauto", "broadcast", "setclean",
                    "adminpriv", "disable", "enable", "disabled",
-                   "shabbat", "hours")),
+                   "shabbat", "hours", "resync")),
     ("fed", "🌐", ("newfed", "joinfed", "leavefed", "chatfed", "myfeds",
                    "fedinfo", "fedstat", "renamefed", "delfed",
                    "fban", "unfban", "fbanstat", "fedbans",

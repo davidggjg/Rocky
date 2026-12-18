@@ -904,7 +904,13 @@ def _anon_admin(msg: Message) -> bool:
     return True
 
 
-def needs(permission: str):
+def needs(permission: str, *, owner_pm: bool = False):
+    """דורש הרשאה בקבוצה.
+
+    ‎owner_pm‎ פותח את הפקודה גם בפרטי, לבעל הבוט בלבד. יש פקודות
+    שהשאלה שלהן אינה על קבוצה אחת אלא על כולן — "איזו קבוצה לא
+    נסגרה הלילה" — ואת זו שואלים מהפרטי, לא מתוך עשרים קבוצות
+    אחת אחת. לכל השאר אין בפרטי שום משמעות."""
     def deco(fn: Callable):
         @wraps(fn)
         async def inner(msg: Message, *a, **kw):
@@ -912,6 +918,8 @@ def needs(permission: str):
                 return
             _anon_admin(msg)
             if msg.chat.type == ChatType.PRIVATE:
+                if owner_pm and is_owner(msg.from_user.id):
+                    return await fn(msg, *a, **kw)
                 await reply(msg, T(msg, "err.group_only"))
                 return
             admins = await sync_admins(msg.chat.id)
@@ -4650,6 +4658,136 @@ async def _sweep(ids: list[int], now: float) -> None:
     if took > SWEEP_SLOW:
         log.warning("סבב הנעילה על %d קבוצות ארך %.0f שניות — "
                     "סגירות עלולות לאחר", len(ids), took)
+
+
+def _group_clock(chat_id: int, ts: float, lg: str) -> str:
+    """יום ושעה **אצל הקבוצה**, ולא אצל השרת.
+
+    שעון השרת הוא UTC. הצגת מעבר לפיו נתנה "נסגר ב-23:00" לקבוצה
+    שבאמת נסגרת בשתיים בלילה — וזה בדיוק הסוג של פער שגורם למנהל
+    לחשוב שהלוח לא נשמר."""
+    lt = time.gmtime(ts + _tz_of(chat_id) * 60)
+    day = i18n.t(f"day.{grouphours.DAYS[lt.tm_wday]}", lg)
+    return f"{day} {lt.tm_hour:02d}:{lt.tm_min:02d}"
+
+
+async def _resync_all(msg: Message) -> None:
+    """סבב על כל הקבוצות, ודיווח על מה שהשתנה בפועל.
+
+    מדווחים על **שינויים** ולא על כולן: רשימה של עשרים שורות "כבר
+    תקין" אינה תשובה, היא רעש שמסתיר את השורה האחת שחשובה."""
+    back = db.change(
+        """UPDATE chats SET active=1 WHERE active=0 AND chat_id<0
+           AND chat_id IN (SELECT chat_id FROM settings
+                           WHERE key IN ('hours','shabbat')
+                             AND value NOT IN ('', '0'))""", ())
+    rows = db.q("SELECT chat_id, title FROM chats WHERE active=1 AND chat_id<0")
+    titles = {r["chat_id"]: r["title"] or str(r["chat_id"]) for r in rows}
+    ids = list(titles)
+    was = {c: db.get(c, "lockdown", "0") == "1" for c in ids}
+    await _sweep(ids, time.time())
+    closed = [titles[c] for c in ids
+              if not was[c] and db.get(c, "lockdown", "0") == "1"]
+    opened = [titles[c] for c in ids
+              if was[c] and db.get(c, "lockdown", "0") != "1"]
+    out = [T(msg, "resync.all_head", n=len(ids))]
+    if back:
+        out.append(T(msg, "resync.all_back", n=back))
+    for key, names in (("resync.all_closed", closed),
+                       ("resync.all_opened", opened)):
+        if names:
+            out.append("")
+            out.append(T(msg, key, n=len(names)))
+            out += [f"• {tpl.esc(t)}" for t in names[:20]]
+    if not closed and not opened:
+        out.append("")
+        out.append(T(msg, "resync.all_same"))
+    await reply(msg, "\n".join(out))
+
+
+@dp.message(Command("resync", "refresh"))
+@needs("settings.write", owner_pm=True)
+async def cmd_resync(msg: Message):
+    """מריץ עכשיו את סבב הסגירה והפתיחה, ואומר מה יצא ממנו.
+
+    הסבב רץ ממילא כל דקה, ולכן רענון אינו נחוץ כדי שהוא יעבוד. הוא
+    נחוץ כדי **לראות**: מה הלוח רוצה עכשיו, מה הקבוצה באמת, מי
+    מחזיק את הנעילה, ומה השעה אצלה. כשקבוצה לא נסגרה בלילה אין שום
+    דרך אחרת לדעת אם הלוח ריק, אם השעון שלה אחר, או אם הקבוצה בכלל
+    ירדה מרשימת הסריקה — וזה האחרון הוא שקרה כאן בעבר.
+
+    הוא גם מחזיר אותה לרשימה. תקלה חולפת מול טלגרם הורידה קבוצות,
+    ומשם הן הפסיקו להיסגר בלי שום סימן: קבוצה שנסגרת בלילה אין בה
+    מי שיכתוב ויחזיר אותה לבד."""
+    # **לפני** ‎touch‎: עצם הפקודה הזאת מחזירה את הקבוצה לרשימת
+    # הסריקה, ואחריה אי אפשר כבר לדעת שהיא ירדה ממנה — וזה בדיוק
+    # הממצא שצריך לדווח עליו, כי הוא ההסבר למה היא לא נסגרה.
+    row = db.one("SELECT active FROM chats WHERE chat_id=?", (msg.chat.id,))
+    revived = bool(row) and not row["active"]
+    touch(msg)
+    chat_id = msg.chat.id
+    lg = lang_of(msg)
+    now = time.time()
+    lines = []
+
+    # בפרטי אין לוח שעות לבדוק, אבל יש שאלה אחרת לשאול: מה קרה
+    # **בכל** הקבוצות. מי שמנהל רשת לא ייכנס לעשרים קבוצות אחת
+    # אחת כדי לגלות איזו מהן לא נסגרה.
+    arg = ((msg.text or "").split() + [""])[1].lower()
+    if msg.chat.type == ChatType.PRIVATE or arg == "all":
+        if not is_owner(msg.from_user.id):
+            await reply(msg, T(msg, "resync.group_only"))
+            return
+        await _resync_all(msg)
+        return
+
+    raw = db.get(chat_id, "hours", "") or ""
+    shab_on = _shab_cfg(chat_id)["on"]
+    if not raw and not shab_on:
+        await reply(msg, T(msg, "resync.title",
+                           chat=tpl.esc(msg.chat.title or "")) + "\n\n"
+                    + T(msg, "resync.none"))
+        return
+
+    # 2. המצב לפני, כדי שאפשר יהיה לומר מה השתנה ולא רק מה יש.
+    before = db.get(chat_id, "lockdown", "0") == "1"
+    holds = await _tick_shabbat(chat_id, now)
+    await _tick_hours(chat_id, now, holds)
+    after = db.get(chat_id, "lockdown", "0") == "1"
+    owner = db.get(chat_id, AUTOLOCK_KEY, "")
+
+    lines.append(T(msg, "resync.clock", now=_local_now(chat_id)))
+    if raw:
+        lines.append(T(msg, "resync.hours_closed" if not grouphours.is_open(
+            raw, now=now, tz_offset=_tz_of(chat_id)) else "resync.hours_open"))
+        nxt = grouphours.next_change(raw, now=now,
+                                     tz_offset=_tz_of(chat_id))
+        if nxt:
+            when, opening = nxt
+            lines.append(T(msg, "resync.next",
+                           what=T(msg, "resync.next_open" if opening
+                                  else "resync.next_close"),
+                           when=_group_clock(chat_id, when, lg)))
+    else:
+        lines.append(T(msg, "resync.hours_off"))
+    lines.append(T(msg, "resync.shab_on" if shab_on else "resync.shab_off"))
+
+    if before != after:
+        lines.append(T(msg, "resync.closed_now" if after
+                       else "resync.opened_now"))
+    else:
+        lines.append(T(msg, "resync.same",
+                       state=T(msg, "resync.is_locked" if after
+                               else "resync.is_open")))
+    lines.append(T(msg, "resync.owner", who=T(msg, {
+        "shab": "resync.by_shab", "hours": "resync.by_hours",
+    }.get(owner, "resync.by_manual" if after else "resync.by_none"))))
+    if revived:
+        lines.append("")
+        lines.append(T(msg, "resync.revived"))
+    await reply(msg, T(msg, "resync.title",
+                       chat=tpl.esc(msg.chat.title or "")) + "\n\n"
+                + "\n".join(lines))
 
 
 # ── הפקודות ───────────────────────────────────────────────────────────────
