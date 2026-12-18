@@ -4560,6 +4560,41 @@ async def test_resync_reports_and_repairs():
     ok("והתשובה מסבירה שזאת הסיבה",
        "⚠️" in out, out[-160:])
 
+    # ── כשטלגרם מסרבת לנעול ──────────────────────────────────────────
+    # זה המקרה של "התיקון עבר והוא עדיין לא סגר": הבוט ניסה, טלגרם
+    # דחתה, ועד כה הוא שתק ואמר "כבר תקין".
+    B.db.set(CHAT, "lockdown", "0")
+    B.db.set(CHAT, B.AUTOLOCK_KEY, "")
+    real_perm = B.bot.set_chat_permissions
+    real_rights = B.bot_rights
+
+    async def refuse(*a, **kw):
+        raise TelegramAPIError(method="setChatPermissions",
+                               message="not enough rights")
+
+    async def no_right(chat_id):
+        return True, ["right.restrict"]
+
+    B.bot.set_chat_permissions = refuse
+    B.bot_rights = no_right
+    B._lock_warned.clear()
+    try:
+        before_pm = len(SENT)
+        out = await _out(B.cmd_resync, msg("/resync", uid=ADM, mid=9906))
+        ok("נעילה שנכשלה אינה מדווחת כ״כבר תקין״",
+           "כבר" not in out and "already" not in out, out[-200:])
+        ok("והתשובה אומרת שהלוח רוצה סגור והקבוצה פתוחה",
+           "🔴" in out, out[-200:])
+        ok("ומנקבת את ההרשאה החסרה",
+           "הגבלת משתמשים" in out or "Ban users" in out, out[-200:])
+        ok("והאוטומט גם מודיע למנהלים בפרטי",
+           len([x for x in SENT[before_pm:] if x[0] == ADM]) > 0,
+           str(len(SENT) - before_pm))
+    finally:
+        B.bot.set_chat_permissions = real_perm
+        B.bot_rights = real_rights
+        B._lock_warned.clear()
+
     # ── ובפרטי: כל הקבוצות בבת אחת ───────────────────────────────────
     # מי שמנהל עשרים קבוצות לא ייכנס לכל אחת כדי לגלות איזו לא נסגרה.
     B.db.set(CHAT, "hours", always)

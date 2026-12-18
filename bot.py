@@ -4452,7 +4452,16 @@ async def _auto_lock(chat_id: int, close: bool, owner: str, text: str,
     בבוקר רק מפני שלוח השעות חושב שהגיע הזמן. אוטומט פותח רק מה
     שאוטומט סגר."""
     if not await set_lockdown(chat_id, close, None):
+        # **לא בשקט.** נעילה שנכשלה היא בדיוק המקרה שבו אין לאיש
+        # שום רמז: בקבוצה לא נכתב דבר, ביומן יש שורה שאיש לא קורא,
+        # והמנהל רואה רק קבוצה שלא נסגרה. פעם ב-6 שעות, כדי שסבב
+        # של כל דקה לא יהפוך להצפה.
+        now_ts = time.time()
+        if now_ts - _lock_warned.get(chat_id, 0.0) > LOCK_WARN_EVERY:
+            _lock_warned[chat_id] = now_ts
+            await _report_lock_failure(chat_id, close)
         return
+    _lock_warned.pop(chat_id, None)
     db.set(chat_id, AUTOLOCK_KEY, owner if close else "")
     audit.log(chat_id, "autolock." + ("on" if close else "off"),
               actor_kind="bot", after=owner, source="automation",
@@ -4471,6 +4480,31 @@ async def _auto_lock(chat_id: int, close: bool, owner: str, text: str,
             # **לא נעלם.** הקבוצה ננעלה וההודעה לא יצאה — בלי
             # הדיווח הזה אין שום דרך לדעת שזה קרה, ובוודאי לא למה.
             await _report_send_failure(chat_id)
+
+
+async def _report_lock_failure(chat_id: int, closing: bool) -> None:
+    """אומר למנהלים למה הקבוצה לא נסגרה, במילים ולא בקוד שגיאה.
+
+    ‎setChatPermissions‎ דורש הרשאת הגבלת משתמשים. הסיבה השכיחה
+    ביותר אינה תקלה אלא הרשאה שלא ניתנה — ואותה אפשר לנסח בדיוק,
+    במקום להשאיר ‎Bad Request‎ באנגלית שאיש לא יודע לקרוא."""
+    lg = lang.for_chat(chat_id)
+    is_adm, missing = await bot_rights(chat_id)
+    why = _last_lock_error.get(chat_id, "")
+    if not is_adm:
+        text = i18n.t("lockfail.not_admin", lg)
+    elif "right.restrict" in missing:
+        text = i18n.t("lockfail.no_right", lg)
+    else:
+        text = i18n.t("lockfail.other", lg, why=tpl.esc(why or "—"))
+    head = i18n.t("lockfail.head_close" if closing else "lockfail.head_open",
+                  lg, chat=tpl.esc(_title_of(chat_id)))
+    await _notify_admins(chat_id, head + "\n\n" + text)
+
+
+def _title_of(chat_id: int) -> str:
+    r = db.one("SELECT title FROM chats WHERE chat_id=?", (chat_id,))
+    return (r["title"] if r else "") or str(chat_id)
 
 
 async def _tick_shabbat(chat_id: int, now: float) -> bool:
@@ -4772,7 +4806,23 @@ async def cmd_resync(msg: Message):
         lines.append(T(msg, "resync.hours_off"))
     lines.append(T(msg, "resync.shab_on" if shab_on else "resync.shab_off"))
 
-    if before != after:
+    # מה הלוח **רצה**, ולא רק מה יצא. בלי זה "כבר תקין" נאמר גם
+    # כשטלגרם סירבה לנעול, וזו התשובה הכי מטעה שיש: הקבוצה פתוחה,
+    # הבוט אומר שהכול בסדר, ואין שום רמז שהוא בכלל ניסה.
+    wants_closed = holds or (bool(raw) and not grouphours.is_open(
+        raw, now=now, tz_offset=_tz_of(chat_id)))
+    if wants_closed != after:
+        is_adm, missing = await bot_rights(chat_id)
+        lines.append(T(msg, "resync.failed_close" if wants_closed
+                       else "resync.failed_open"))
+        if not is_adm:
+            lines.append(T(msg, "lockfail.not_admin"))
+        elif "right.restrict" in missing:
+            lines.append(T(msg, "lockfail.no_right"))
+        else:
+            lines.append(T(msg, "lockfail.other",
+                           why=tpl.esc(_last_lock_error.get(chat_id, "—"))))
+    elif before != after:
         lines.append(T(msg, "resync.closed_now" if after
                        else "resync.opened_now"))
     else:
@@ -5969,6 +6019,15 @@ async def _state_message(chat_id: int, field: str, default_key: str,
         await _report_send_failure(chat_id)
 
 
+# למה הנעילה האחרונה נכשלה, לכל קבוצה. ‎setChatPermissions‎ דורש
+# הרשאת **הגבלת משתמשים**, ובלעדיה הקבוצה פשוט לא נסגרת — בלי
+# הודעה, בלי שגיאה בקבוצה, ובלי שום דרך לדעת. זה "התיקון עבר והוא
+# עדיין לא סגר".
+_last_lock_error: dict[int, str] = {}
+_lock_warned: dict[int, float] = {}
+LOCK_WARN_EVERY = 6 * 3600
+
+
 async def set_lockdown(chat_id: int, on: bool, by: Optional[int]) -> bool:
     """משתיק את כל הקבוצה בבת אחת, או מחזיר אותה.
 
@@ -5979,7 +6038,9 @@ async def set_lockdown(chat_id: int, on: bool, by: Optional[int]) -> bool:
         await bot.set_chat_permissions(chat_id, MUTED if on else OPEN_CHAT)
     except TelegramAPIError as e:
         log.warning("השבתת קבוצה %s נכשלה: %s", chat_id, e)
+        _last_lock_error[chat_id] = str(e)[:200]
         return False
+    _last_lock_error.pop(chat_id, None)
     db.set(chat_id, "lockdown", "1" if on else "0", by)
     audit.log(chat_id, "chat.lockdown", actor_id=by, after="on" if on else "off",
               severity="high")
