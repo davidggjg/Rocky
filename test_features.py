@@ -212,6 +212,38 @@ def test_hours() -> None:
     ok("תיאור קריא נבנה",
        "08:00–23:00" in gh.describe(raw, {"sun": "ראשון"}), gh.describe(raw))
 
+    # ── היום שאינו בלוח ──────────────────────────────────────────────
+    # זו הייתה תקלה אמיתית בשטח, וכולה בתצוגה: לוח של חמישה ימים
+    # שאין בו את היום הנוכחי נראה בדיוק כמו בוט שלא סוגר. "פתוח
+    # עכשיו" נכון, ואינו מסביר דבר.
+    week = ("sun=!03:00-07:00, mon=!03:00-07:00, tue=!03:00-07:00, "
+            "wed=!03:00-07:00, thu=!03:00-07:00")
+    fri = float(calendar.timegm((2026, 12, 18, 1, 48, 0)))     # שישי 03:48 ב-+2
+    ok("נקודת הייחוס היא שישי", time.gmtime(fri + 7200).tm_wday == 4)
+    ok("בשישי הלוח אומר פתוח", gh.is_open(week, now=fri, tz_offset=120))
+    ok("והיום הנוכחי הוא שישי בלי כלל",
+       gh.day_now(week, now=fri, tz_offset=120) == ("fri", gh.OFF, ""),
+       str(gh.day_now(week, now=fri, tz_offset=120)))
+    ok("המעבר הבא הוא סגירה בראשון",
+       gh.next_change(week, now=fri, tz_offset=120)[1] is False,
+       str(gh.next_change(week, now=fri, tz_offset=120)))
+    ok("יום שיש לו כלל מוחזר עם הטווח",
+       gh.day_now(week, now=fri + 2 * 24 * 3600, tz_offset=120)
+       == ("sun", gh.SHUT, "03:00-07:00"),
+       str(gh.day_now(week, now=fri + 2 * 24 * 3600, tz_offset=120)))
+    ok("יום סגור כל היום",
+       gh.day_now("fri=closed", now=fri, tz_offset=120)[1] == gh.CLOSED)
+
+    # ולוח ריק אינו "אין יום", הוא "אין לוח"
+    ok("לוח ריק", gh.day_now("", now=fri, tz_offset=120) == ("fri", gh.OFF, ""))
+
+    # התיאור מציג גם את הימים שאין להם כלל, כשמבקשים
+    full = gh.describe(week, {d: d for d in gh.DAYS}, "closed", "—אין—")
+    ok("הימים החסרים מופיעים בלוח",
+       full.count("—אין—") == 2 and "fri: —אין—" in full, full)
+    ok("ובלי המילה הם עדיין מדולגים",
+       "fri" not in gh.describe(week, {d: d for d in gh.DAYS}))
+
 
 def test_spamguard() -> None:
     section("תוכן חריג")

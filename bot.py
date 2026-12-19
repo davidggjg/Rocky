@@ -4792,6 +4792,21 @@ async def cmd_resync(msg: Message):
 
     lines.append(T(msg, "resync.clock", now=_local_now(chat_id)))
     if raw:
+        # **מה הלוח אומר על היום הזה.** זו השורה שחסרה: לוח מלא
+        # שורות שאין בו את היום של עכשיו נראה בדיוק כמו בוט שלא
+        # סוגר. "פתוח עכשיו" נכון, ואינו מסביר דבר; "שישי: אין
+        # הגדרה" מסביר הכול בשורה אחת.
+        dkey, mode, span = grouphours.day_now(raw, now=now,
+                                              tz_offset=_tz_of(chat_id))
+        dname = i18n.t(f"day.{dkey}", lg)
+        if mode == grouphours.OFF:
+            lines.append(T(msg, "resync.today_off", day=dname))
+        elif mode == grouphours.CLOSED:
+            lines.append(T(msg, "resync.today_closed", day=dname))
+        else:
+            lines.append(T(msg, "resync.today_shut" if mode == grouphours.SHUT
+                           else "resync.today_open",
+                           day=dname, span=span.replace("-", "–")))
         lines.append(T(msg, "resync.hours_closed" if not grouphours.is_open(
             raw, now=now, tz_offset=_tz_of(chat_id)) else "resync.hours_open"))
         nxt = grouphours.next_change(raw, now=now,
@@ -4986,7 +5001,7 @@ def _save_day_range(chat_id: int, day: str, raw_value: str,
 def _hours_table(chat_id: int, raw: str, lg: str) -> str:
     return grouphours.describe(
         raw, {d: i18n.t(f"day.{d}", lg) for d in grouphours.DAYS},
-        i18n.t("hours.closed", lg))
+        i18n.t("hours.closed", lg), i18n.t("hours.unset", lg))
 
 
 # ── פדרציות ───────────────────────────────────────────────────────────────

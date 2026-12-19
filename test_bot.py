@@ -4560,6 +4560,27 @@ async def test_resync_reports_and_repairs():
     ok("והתשובה מסבירה שזאת הסיבה",
        "⚠️" in out, out[-160:])
 
+    # ── היום שאינו בלוח ──────────────────────────────────────────────
+    # התלונה בשטח: "הוא לא סגר". הלוח היה מלא חמש שורות, והיום
+    # שחשוב עכשיו לא היה אחת מהן — והרענון אמר "פתוח עכשיו", שזה
+    # נכון ואינו מסביר דבר.
+    import time as _t
+    today = B.grouphours.DAYS[_t.gmtime(
+        _t.time() + B._tz_of(CHAT) * 60).tm_wday]
+    others = ", ".join(f"{d}=closed" for d in B.grouphours.DAYS
+                       if d != today)
+    B.db.set(CHAT, "hours", others)
+    B.db.set(CHAT, "lockdown", "0")
+    B.db.set(CHAT, B.AUTOLOCK_KEY, "")
+    out = await _out(B.cmd_resync, msg("/resync", uid=ADM, mid=9907))
+    ok("הרענון אומר שליום הזה אין הגדרה",
+       "אין הגדרה" in out, out[:220])
+    ok("ובשם היום עצמו",
+       i18n.STRINGS["he"]["day." + today] in out, out[:220])
+    ok("והקבוצה באמת נשארת פתוחה",
+       B.db.get(CHAT, "lockdown", "0") == "0")
+    B.db.set(CHAT, "hours", always)
+
     # ── כשטלגרם מסרבת לנעול ──────────────────────────────────────────
     # זה המקרה של "התיקון עבר והוא עדיין לא סגר": הבוט ניסה, טלגרם
     # דחתה, ועד כה הוא שתק ואמר "כבר תקין".

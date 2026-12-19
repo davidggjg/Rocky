@@ -296,14 +296,38 @@ def next_change(raw: str, *, now: Optional[float] = None,
     return None
 
 
+def day_now(raw: str, *, now: Optional[float] = None,
+            tz_offset: int = 0) -> tuple[str, str, str]:
+    """‎(מפתח היום, מצב, טווח)‎ של **היום הנוכחי** בשעון הקבוצה.
+
+    ‎describe‎ מדלג על ימים שאין להם כלל, ולכן יום בלי הגדרה פשוט
+    אינו מופיע בלוח — ומי שקורא אותו אינו רואה שהיום הזה חסר. זה
+    נראה בדיוק כמו "הבוט לא סוגר": הלוח מלא שורות, והיום שחשוב
+    עכשיו אינו אחת מהן."""
+    wday, _mins = _local(now if now is not None else time.time(), tz_offset)
+    key = DAYS[wday]
+    day = parse(raw).get(key)
+    if day is None or day.mode == OFF:
+        return key, OFF, ""
+    if day.mode == CLOSED:
+        return key, CLOSED, ""
+    return key, day.mode, day.span
+
+
 def describe(raw: str, labels: Optional[dict[str, str]] = None,
-             closed_word: str = "closed") -> str:
-    """לוח כטקסט לקריאה, שורה ליום. ‎labels‎ מתרגם את שמות הימים."""
+             closed_word: str = "closed", off_word: str = "") -> str:
+    """לוח כטקסט לקריאה, שורה ליום. ‎labels‎ מתרגם את שמות הימים.
+
+    ‎off_word‎ מציג גם ימים שאין להם כלל. בלעדיו הלוח מראה רק את מה
+    שהוגדר, ויום חסר פשוט אינו שורה — מה שנראה בדיוק כמו בוט שלא
+    סוגר: הלוח מלא, והיום שחשוב עכשיו אינו בו."""
     sched = parse(raw)
     lines = []
     for d in DAYS:
         day = sched.get(d)
         if day is None or day.mode == OFF:
+            if off_word:
+                lines.append(f"{(labels or {}).get(d, d)}: {off_word}")
             continue
         name = (labels or {}).get(d, d)
         if day.mode == CLOSED:
