@@ -4978,6 +4978,31 @@ def _day_label(chat_id: int, day: str, lg: str) -> str:
     return i18n.t("hours.open_range", lg) + " " + cur.span
 
 
+def _day_note(chat_id: int, day: str, lg: str) -> str:
+    """מה שנבחר ליום הזה, במשפט שלם.
+
+    "סגור בין שעות 03:00-07:00" אינו אומר **איזה** 03:00. מי שחשב
+    "הלילה של יום חמישי" הגדיר בפועל את הבוקר שלפניו, וגילה את זה
+    רק בלילה שבו הקבוצה לא נסגרה — שבוע אחרי שהגדיר. לכן המסך אומר
+    את התוצאה במילים, ולמקרה הזה בדיוק גם מצביע על היום הנכון."""
+    cur = grouphours.parse(db.get(chat_id, "hours", "") or "").get(day)
+    if cur is None or cur.mode in (grouphours.OFF, grouphours.CLOSED):
+        return ""
+    a, b = cur.span.split("-")
+    name = i18n.t(f"day.{day}", lg)
+    shut = cur.mode == grouphours.SHUT
+    key = ("hours.when_shut_over" if cur.wraps else "hours.when_shut") if shut \
+        else ("hours.when_open_over" if cur.wraps else "hours.when_open")
+    out = i18n.t(key, lg, day=name, **{"from": a, "to": b})
+    # הרמז רק במקרה שבו באמת טועים: חלון סגירה שנגמר בבוקר ואינו
+    # חוצה חצות. בכל שאר הצורות הוא היה הטפה מיותרת.
+    if shut and not cur.wraps and cur.close_min <= 12 * 60:
+        nxt = grouphours.DAYS[(grouphours.DAYS.index(day) + 1) % 7]
+        out += "\n\n" + i18n.t("hours.night_hint", lg, day=name,
+                                next=i18n.t(f"day.{nxt}", lg))
+    return out
+
+
 def _save_day_range(chat_id: int, day: str, raw_value: str,
                     by: int) -> bool:
     """טווח שהוקלד ביד. ‎True‎ אם נשמר.
@@ -7642,8 +7667,9 @@ async def on_callback(q: CallbackQuery):
             if arg not in grouphours.DAYS:
                 await q.answer(i18n.t("btn.unknown", lg))
                 return
-            await _edit(q, panel.hours_day(chat_id, arg,
-                                           _day_label(chat_id, arg, lg), lg))
+            await _edit(q, panel.hours_day(
+                chat_id, arg, _day_label(chat_id, arg, lg), lg,
+                _day_note(chat_id, arg, lg)))
             await q.answer()
             return
         if name == "shabc2":

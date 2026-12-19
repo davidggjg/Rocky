@@ -1142,7 +1142,7 @@ def hours_screen(chat_id: int, table: str, lang: str = i18n.DEFAULT,
 
 
 def hours_day(chat_id: int, day: str, current: str,
-              lang: str = i18n.DEFAULT) -> Screen:
+              lang: str = i18n.DEFAULT, note: str = "") -> Screen:
     """יום אחד: קודם **מה** עושים, ורק אחר כך השעות.
 
     הרשימה הקודמת הציעה שישה טווחים מוכנים, ומי שרצה "סגור מחצות עד
@@ -1151,6 +1151,11 @@ def hours_day(chat_id: int, day: str, current: str,
     txt = (f"<b>{i18n.t(f'day.{day}', lang)}</b>\n\n"
            + i18n.t("hours.now", lang,
                     value=current or i18n.t("hours.off", lang)))
+    # מה שנבחר, **במילים**. "סגור בין שעות 03:00-07:00" אינו אומר
+    # איזה 03:00: מי שהתכוון ללילה שאחרי יום חמישי הגדיר בטעות את
+    # הבוקר שלפניו, וגילה את זה רק בלילה שבו הקבוצה לא נסגרה.
+    if note:
+        txt += "\n\n" + note
     rows = [
         [("🟢 " + i18n.t("hours.open_range", lang),
           cb(chat_id, "hrm", f"{day}.o"))],
